@@ -5,6 +5,11 @@ set -euo pipefail
 state=/var/lib/r7-smb-qa
 account=r7smbqa
 config=$state/smb.conf
+case "${1:-cifs}" in
+    cifs) port=1445; min_protocol=SMB3_00; max_protocol=SMB3; signing=default; case_sensitive=auto ;;
+    gvfs) port=445; min_protocol=SMB2_02; max_protocol=SMB2_10; signing=mandatory; case_sensitive=yes ;;
+    *) echo "Использование: $0 [cifs|gvfs]" >&2; exit 2 ;;
+esac
 
 if [[ $EUID != 0 ]]; then
     echo 'Запустите через sudo' >&2
@@ -27,9 +32,11 @@ cat > "$config" <<EOF
     workgroup = WORKGROUP
     interfaces = 127.0.0.1/8
     bind interfaces only = yes
-    smb ports = 1445
+    smb ports = $port
     disable netbios = yes
-    server min protocol = SMB3_00
+    server min protocol = $min_protocol
+    server max protocol = $max_protocol
+    server signing = $signing
     map to guest = Never
     private dir = $state/private
     lock directory = $state/lock
@@ -47,6 +54,7 @@ cat > "$config" <<EOF
     read only = no
     guest ok = no
     valid users = $account
+    case sensitive = $case_sensitive
 EOF
 
 testparm -s "$config" >/dev/null

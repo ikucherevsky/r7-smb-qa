@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""Drive a real R7 desktop session and check the saved DOCX over CIFS."""
+"""Drive a real R7 desktop session and check the saved DOCX over SMB."""
 
 import argparse
 import hashlib
 from html import escape
+import json
+import os
 from pathlib import Path
 import re
 import subprocess
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, TemporaryFile
 import time
 import traceback
 from uuid import uuid4
@@ -53,8 +55,13 @@ def fixture(path, text):
 
 
 def docx_text(path):
-    with ZipFile(path) as archive:
-        root = ElementTree.fromstring(archive.read("word/document.xml"))
+    # ZipFile seeks and can issue large reads. Stage locally using bounded reads on GVFS.
+    with path.open("rb", buffering=0) as remote, TemporaryFile() as local:
+        while chunk := remote.read(64 * 1024):
+            local.write(chunk)
+        local.seek(0)
+        with ZipFile(local) as archive:
+            root = ElementTree.fromstring(archive.read("word/document.xml"))
     paragraphs = root.findall("./w:body/w:p", NS)
     return "\n".join("".join(node.text or "" for node in p.findall(".//w:t", NS))
                      for p in paragraphs)
@@ -139,22 +146,41 @@ def save_dialog(editor_window, destination, args):
     if xdo("getactivewindow") != dialog:
         raise RuntimeError("Диалог потерял фокус")
     xdo("key", "--clearmodifiers", "ctrl+a")
-    xdo("type", "--clearmodifiers", "--delay", "10", str(destination))
+    if args.backend == "gvfs":
+        subprocess.run(["xclip", "-selection", "clipboard", "-in"],
+                       input=str(destination).encode("utf-8"), stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, check=True, timeout=8)
+        xdo("key", "--clearmodifiers", "ctrl+v")
+    else:
+        xdo("type", "--clearmodifiers", "--delay", "10", str(destination))
     xdo("key", "--clearmodifiers", "Return")
 
 
 def preflight(args):
-    filesystem, source, options = command(
-        "findmnt", "-n", "-o", "FSTYPE,SOURCE,OPTIONS", "-T", str(args.mount)
-    ).split(maxsplit=2)
-    if (filesystem not in {"cifs", "smb3"} or source != args.share
-            or "rw" not in options.split(",") or "cache=none" not in options.split(",")):
+    mount = json.loads(command(
+        "findmnt", "--json", "-o", "FSTYPE,SOURCE,TARGET,OPTIONS", "-T", str(args.mount)
+    ))["filesystems"][0]
+    filesystem, source = mount["fstype"], mount["source"]
+    options = mount["options"].split(",")
+    if args.backend == "gvfs":
+        runtime = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"))
+        root = (runtime / "gvfs").resolve()
+        relative = args.mount.relative_to(root) if args.mount.is_relative_to(root) else Path()
+        if (filesystem != "fuse.gvfsd-fuse" or Path(mount["target"]) != root
+                or not relative.parts or not relative.parts[0].startswith("smb-share:")
+                or "rw" not in options):
+            raise RuntimeError(f"Нужен доступный для записи SMB-каталог GVFS текущей сессии под {root}.")
+        # Check access before launching the editor, including expiration of session credentials.
+        with os.scandir(args.mount) as entries:
+            next(entries, None)
+    elif (filesystem not in {"cifs", "smb3"} or source != args.share
+          or "rw" not in options or "cache=none" not in options):
         raise RuntimeError(f"Нужно CIFS-монтирование {args.share}, rw, cache=none. "
-                           f"Получено: {filesystem} {source} {options}")
+                           f"Получено: {filesystem} {source} {mount['options']}")
     if not targets(args.port):
         raise RuntimeError("CDP не показывает вкладки Р7")
     xdo("getactivewindow")
-    return f"{source}; {options}"
+    return f"{args.backend} · {filesystem} · {args.mount}"
 
 
 def report(path, rows, run_id):
@@ -177,7 +203,8 @@ pre{{white-space:pre-wrap;overflow-wrap:anywhere;margin:0}}
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mount", type=Path, default=Path("/mnt/r7-smb-qa"))
+    parser.add_argument("--backend", choices=("cifs", "gvfs"), default="cifs")
+    parser.add_argument("--mount", type=Path)
     parser.add_argument("--share", default="//127.0.0.1/r7qa")
     parser.add_argument("--port", type=int, default=9222)
     parser.add_argument("--editor", default="r7-office")
@@ -185,6 +212,10 @@ def main():
     parser.add_argument("--timeout", type=float, default=30)
     parser.add_argument("--report", type=Path, default=Path("reports/report.html"))
     args = parser.parse_args()
+    if args.mount is None:
+        if args.backend == "gvfs":
+            parser.error("--backend gvfs требует --mount с путём внутри SMB-ресурса")
+        args.mount = Path("/mnt/r7-smb-qa")
     args.mount = args.mount.resolve()
     run_id = uuid4().hex[:12]
     rows = []
@@ -212,7 +243,8 @@ def main():
         return f"{path}\nПроверены исходный текст и маркер {marker}"
 
     def save_as():
-        path = args.mount / f"r7-{run_id}-copy.docx"
+        name = f"r7-{run_id}-копия.docx" if args.backend == "gvfs" else f"r7-{run_id}-copy.docx"
+        path = args.mount / name
         marker = f"SMB save as {run_id}"
         with TemporaryDirectory(prefix="r7-smb-qa-") as local:
             source = Path(local) / f"r7-{run_id}-local.docx"
@@ -228,7 +260,7 @@ def main():
     checks = [("Ctrl+S · файл открыт с шары", in_place),
               ("Сохранить как · локальный DOCX на шару", save_as)]
     try:
-        if run("Подготовка · CIFS, CDP и X11", lambda: preflight(args)):
+        if run(f"Подготовка · {args.backend}, CDP и X11", lambda: preflight(args)):
             for name, check in checks:
                 run(name, check)
         else:

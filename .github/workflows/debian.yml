@@ -8,6 +8,15 @@ jobs:
   samba:
     runs-on: ubuntu-latest
     container: debian:13
+    strategy:
+      matrix:
+        include:
+          - profile: cifs
+            port: 1445
+            dialect: SMB3
+          - profile: gvfs
+            port: 445
+            dialect: SMB2_10
     timeout-minutes: 10
     steps:
       - name: Install Debian packages
@@ -26,13 +35,39 @@ jobs:
           grep -q '<td>FAIL</td>' /tmp/r7-report.html
           grep -q 'Нужно CIFS-монтирование' /tmp/r7-report.html
           test "$(grep -o '<td>SKIP</td>' /tmp/r7-report.html | wc -l)" -eq 2
-      - name: Round trip over SMB3
+          rc=0
+          python3 qa.py --backend gvfs --mount / --report /tmp/r7-gvfs-report.html || rc=$?
+          test "$rc" -eq 1
+          grep -q 'Нужен доступный для записи SMB-каталог GVFS' /tmp/r7-gvfs-report.html
+          python3 - <<'PY'
+          from pathlib import Path
+          from random import Random
+          from tempfile import TemporaryDirectory
+          from docx import Document
+          from qa import verify_saved
+
+          with TemporaryDirectory() as directory:
+              file = Path(directory) / "копия.docx"
+              body = Random(1).randbytes(128 * 1024).hex()
+              doc = Document()
+              doc.add_paragraph(body)
+              doc.add_paragraph("маркер")
+              doc.save(file)
+              assert file.stat().st_size > 64 * 1024
+              verify_saved(file, body, "маркер", 1)
+          PY
+      - name: Round trip over SMB
         shell: bash
+        env:
+          SMB_PROFILE: ${{ matrix.profile }}
+          SMB_PORT: ${{ matrix.port }}
+          SMB_DIALECT: ${{ matrix.dialect }}
+          LC_ALL: C.UTF-8
         run: |
           umask 077
           password=$(python3 -c 'import secrets; print(secrets.token_hex(16))')
           printf 'username = r7smbqa\npassword = %s\n' "$password" >/tmp/r7qa-auth
-          setsid bash lab-smb.sh < <(printf '%s\n%s\n' "$password" "$password") &
+          setsid bash lab-smb.sh "$SMB_PROFILE" < <(printf '%s\n%s\n' "$password" "$password") &
           server=$!
           finish() {
             result=$?
@@ -42,13 +77,16 @@ jobs:
             kill "$server" 2>/dev/null || true
           }
           trap finish EXIT
-          client=(smbclient //127.0.0.1/r7qa -p 1445 -m SMB3 -A /tmp/r7qa-auth)
+          client=(smbclient //127.0.0.1/r7qa -p "$SMB_PORT" -m "$SMB_DIALECT" -A /tmp/r7qa-auth)
+          if [[ "$SMB_PROFILE" == gvfs ]]; then
+            client+=(--client-protection=sign)
+          fi
           for attempt in {1..20}; do
             if "${client[@]}" -c ls; then break; fi
             kill -0 "$server"
             sleep 1
           done
           printf 'Debian SMB3 smoke test\n' >/tmp/r7qa-input
-          "${client[@]}" -c 'put /tmp/r7qa-input smoke.txt'
-          "${client[@]}" -c 'get smoke.txt /tmp/r7qa-output'
+          "${client[@]}" -c 'mkdir nested; cd nested; put /tmp/r7qa-input smoke.txt; rename smoke.txt копия.txt'
+          "${client[@]}" -c 'cd nested; get копия.txt /tmp/r7qa-output'
           cmp /tmp/r7qa-input /tmp/r7qa-output
