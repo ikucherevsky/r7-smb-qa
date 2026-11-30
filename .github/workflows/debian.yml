@@ -34,7 +34,14 @@ jobs:
           printf 'username = r7smbqa\npassword = %s\n' "$password" >/tmp/r7qa-auth
           bash lab-smb.sh < <(printf '%s\n%s\n' "$password" "$password") &
           server=$!
-          trap 'kill "$server" 2>/dev/null || true' EXIT
+          finish() {
+            result=$?
+            if (( result != 0 )); then
+              cat /var/lib/r7-smb-qa/smb.log* || true
+            fi
+            kill "$server" 2>/dev/null || true
+          }
+          trap finish EXIT
           client=(smbclient //127.0.0.1/r7qa -p 1445 -m SMB3 -A /tmp/r7qa-auth)
           for attempt in {1..20}; do
             if "${client[@]}" -c ls; then break; fi

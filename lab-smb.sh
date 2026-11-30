@@ -15,8 +15,8 @@ if ! id "$account" >/dev/null 2>&1; then
     useradd --system --no-create-home --shell /usr/sbin/nologin "$account"
 fi
 
-install -d -m 0711 "$state"
-for directory in private lock cache run; do
+install -d -m 0755 "$state" "$state/lock" "$state/cache"
+for directory in private run; do
     install -d -m 0700 "$state/$directory"
 done
 install -d -m 0700 -o "$account" "$state/share"
@@ -36,6 +36,7 @@ cat > "$config" <<EOF
     state directory = $state
     cache directory = $state/cache
     pid directory = $state/run
+    ncalrpc dir = $state/run/ncalrpc
     log file = $state/smb.log
     load printers = no
     disable spoolss = yes
