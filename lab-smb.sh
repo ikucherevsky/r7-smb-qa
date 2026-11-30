@@ -38,6 +38,7 @@ cat > "$config" <<EOF
     pid directory = $state/run
     ncalrpc dir = $state/run/ncalrpc
     log file = $state/smb.log
+    log level = 2
     load printers = no
     disable spoolss = yes
 
@@ -54,4 +55,4 @@ if [[ -t 0 ]]; then
 else
     smbpasswd -s -c "$config" -a "$account"
 fi
-exec smbd --configfile="$config" --foreground --no-process-group
+exec smbd --configfile="$config" --foreground --no-process-group < /dev/null
