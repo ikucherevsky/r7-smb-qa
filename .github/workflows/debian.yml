@@ -13,7 +13,7 @@ jobs:
       - name: Install Debian packages
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends git samba smbclient python3 python3-docx python3-websocket
+          apt-get install -y --no-install-recommends ca-certificates git samba smbclient util-linux python3 python3-docx python3-websocket
       - uses: actions/checkout@v4
       - name: Validate HTML report on preflight error
         shell: bash
@@ -24,6 +24,7 @@ jobs:
           python3 qa.py --mount / --report /tmp/r7-report.html || rc=$?
           test "$rc" -eq 1
           grep -q '<td>FAIL</td>' /tmp/r7-report.html
+          grep -q 'Нужно CIFS-монтирование' /tmp/r7-report.html
           test "$(grep -o '<td>SKIP</td>' /tmp/r7-report.html | wc -l)" -eq 2
       - name: Round trip over SMB3
         shell: bash
