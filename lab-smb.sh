@@ -1,0 +1,56 @@
+#!/bin/bash
+set -euo pipefail
+
+# Standalone instance, independent of the system smbd and its account database.
+state=/var/lib/r7-smb-qa
+account=r7smbqa
+config=$state/smb.conf
+
+if [[ $EUID != 0 ]]; then
+    echo 'Запустите через sudo' >&2
+    exit 1
+fi
+
+if ! id "$account" >/dev/null 2>&1; then
+    useradd --system --no-create-home --shell /usr/sbin/nologin "$account"
+fi
+
+install -d -m 0711 "$state"
+for directory in private lock cache run; do
+    install -d -m 0700 "$state/$directory"
+done
+install -d -m 0700 -o "$account" "$state/share"
+
+cat > "$config" <<EOF
+[global]
+    server role = standalone server
+    workgroup = WORKGROUP
+    interfaces = 127.0.0.1/8
+    bind interfaces only = yes
+    smb ports = 1445
+    disable netbios = yes
+    server min protocol = SMB3_00
+    map to guest = Never
+    private dir = $state/private
+    lock directory = $state/lock
+    state directory = $state
+    cache directory = $state/cache
+    pid directory = $state/run
+    log file = $state/smb.log
+    load printers = no
+    disable spoolss = yes
+
+[r7qa]
+    path = $state/share
+    read only = no
+    guest ok = no
+    valid users = $account
+EOF
+
+testparm -s "$config" >/dev/null
+if [[ -t 0 ]]; then
+    smbpasswd -c "$config" -a "$account"
+else
+    smbpasswd -s -c "$config" -a "$account"
+fi
+exec smbd --configfile="$config" --foreground --no-process-group
