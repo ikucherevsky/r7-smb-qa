@@ -32,7 +32,7 @@ jobs:
           umask 077
           password=$(python3 -c 'import secrets; print(secrets.token_hex(16))')
           printf 'username = r7smbqa\npassword = %s\n' "$password" >/tmp/r7qa-auth
-          bash lab-smb.sh < <(printf '%s\n%s\n' "$password" "$password") &
+          setsid bash lab-smb.sh < <(printf '%s\n%s\n' "$password" "$password") &
           server=$!
           finish() {
             result=$?
